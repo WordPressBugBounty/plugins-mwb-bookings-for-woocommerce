@@ -3,10 +3,10 @@ Contributors: wpswings
 Donate link: https://wpswings.com
 Tags: Bookings, Appointments, Appointment Booking, Booking System, Scheduling
 Requires at least: 6.2
-Tested up to: 7.1.2
+Tested up to: 7.1.4
 WC requires at least: 6.5
-WC tested up to: 11.1.2
-Stable tag: 3.13.0
+WC tested up to: 11.2.2
+Stable tag: 3.13.1
 Requires PHP: 7.4
 License: GPLv3 or later 
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
@@ -126,7 +126,6 @@ Prior to a day, admin managers can easily determine the maximum amount of WooCom
 * Our Bookings plugin is compatible with [**Subscriptions for WooCommerce**](https://wordpress.org/plugins/subscriptions-for-woocommerce/) and [**Subscriptions For WooCommerce Pro**](https://wpswings.com/product/subscriptions-for-woocommerce-pro/?utm_source=booking-org-page&utm_medium=referral&utm_campaign=subscriptions-pro). This allows merchants to list subscription-based booking products on their websites. They can charge sign-up fees and make it a recurring booking product. 
 * Bookings for WooCommerce plugin is compatible with our [Wallet System for WooCommerce](https://wordpress.org/plugins/wallet-system-for-woocommerce/). This allows customers to make bookings through the wallet frontend panel and recharge their wallets to use the balance for future purchases.
 * Our Bookings plugin is compatible with [Ultimate Gift Cards for WooCommerce](https://wordpress.org/plugins/woo-gift-cards-lite/) and [Gift Cards for WooCommerce Pro](https://wpswings.com/product/gift-cards-for-woocommerce-pro/). This enables merchants to run offers wherein they can offer gift cards for salons, spas, etc, along with their booking products. 
-
 
 
 == WHAT PREMIUM VERSION OF BOOKINGS FOR WOOCOMMERCE PRO OFFERS ==
@@ -346,6 +345,13 @@ Check out [**WooCommerce Bookings knowledge base**](https://support.wpswings.com
 
 == Changelog ==
 
+= 3.13.1 - Released on 05 Nov 2026 =
+
+* Fix : Booking calendar mobile display issue fixed
+* New : Vat included for booking products
+* New : Automatic change status to completed after payment
+* New: Latest Compatibility with WP [7.1.4] and WC [11.2.2]
+
 = 3.13.0 - Released on 05 Oct 2026 =
 
 * New : Global calendar front-end design changes
@@ -353,7 +359,7 @@ Check out [**WooCommerce Bookings knowledge base**](https://support.wpswings.com
 * New : Booking analytics dashboard — occupancy rate, peak slots, etc.
 * New : Dynamic/demand-based pricing — automatic price increase for peak dates
 * New : PHP 8.3 compatibility audit and fixes
-* New: Latest Compatibility with WP [7.1.2] and WC [11.1.2]
+* New : Latest Compatibility with WP [7.1.2] and WC [11.1.2]
 
 = 3.12.0 - Released on 06 August 2026 =
 
@@ -634,11 +640,9 @@ Check out [**WooCommerce Bookings knowledge base**](https://support.wpswings.com
 
 == Upgrade Notice ==
 
-= 3.13.0 - Released on 05 Oct 2026 =
+= 3.13.1 - Released on 05 Nov 2026 =
 
-* New : Global calendar front-end design changes
-* New : Calculation table display for additional people and services
-* New : Booking analytics dashboard — occupancy rate, peak slots, etc.
-* New : Dynamic/demand-based pricing — automatic price increase for peak dates
-* New : PHP 8.3 compatibility audit and fixes
-* New: Latest Compatibility with WP [7.1.2] and WC [11.1.2]
+* Fix : Booking calendar mobile display issue fixed
+* New : Vat included for booking products
+* New : Automatic change status to completed after payment
+* New: Latest Compatibility with WP [7.1.4] and WC [11.2.2]

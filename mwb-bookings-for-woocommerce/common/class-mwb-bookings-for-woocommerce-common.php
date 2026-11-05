@@ -37,6 +37,22 @@ class Mwb_Bookings_For_Woocommerce_Common {
 	private $version;
 
 	/**
+	 * When true, the direct-add block filter lets the handler's programmatic add_to_cart through.
+	 *
+	 * @var bool
+	 */
+	private static $bypass_cart_validation = false;
+
+	/**
+	 * Allow or restore the direct-add block filter.
+	 *
+	 * @param bool $bypass True to bypass, false to restore.
+	 */
+	public static function set_bypass_cart_validation( $bypass ) {
+		self::$bypass_cart_validation = (bool) $bypass;
+	}
+
+	/**
 	 * Initialize the class and set its properties.
 	 *
 	 * @since 2.0.0
@@ -316,6 +332,104 @@ class Mwb_Bookings_For_Woocommerce_Common {
 	}
 
 	/**
+	 * Resolve the server-side price of a global calendar booking.
+	 *
+	 * The price is derived only from the calendar's stored configuration and the
+	 * validated booking dates; nothing from the request is trusted as a price.
+	 *
+	 * @param int    $calendar_id  Global booking calendar post ID.
+	 * @param string $booking_date Comma separated list of Y-m-d dates.
+	 * @return array|false Array with 'dates' and 'price' keys, or false if the calendar or dates are invalid.
+	 */
+	public static function mwb_mbfw_get_global_calendar_booking_price( $calendar_id, $booking_date ) {
+		$calendar_id = absint( $calendar_id );
+		if ( ! $calendar_id || 'wps_global_booking' !== get_post_type( $calendar_id ) || 'publish' !== get_post_status( $calendar_id ) ) {
+			return false;
+		}
+
+		$dates = array_unique( array_filter( array_map( 'trim', explode( ',', (string) $booking_date ) ) ) );
+		if ( empty( $dates ) ) {
+			return false;
+		}
+		foreach ( $dates as $date ) {
+			$parsed = DateTime::createFromFormat( '!Y-m-d', $date );
+			if ( ! $parsed || $parsed->format( 'Y-m-d' ) !== $date ) {
+				return false;
+			}
+		}
+
+		$price_meta = get_post_meta( $calendar_id, '_booking_default_price', true );
+		if ( '' === $price_meta ) {
+			// Price not configured for this calendar; reject to prevent free bookings of unconfigured services.
+			return false;
+		}
+		$price_per_day = (float) $price_meta;
+
+		return array(
+			'dates' => array_values( $dates ),
+			'price' => max( 0, $price_per_day ) * count( $dates ),
+		);
+	}
+
+	/**
+	 * Check whether a product is the private global calendar booking product.
+	 *
+	 * @param int $product_id Product ID.
+	 * @return bool
+	 */
+	public static function mwb_mbfw_is_global_calendar_product( $product_id ) {
+		return 'yes' === get_post_meta( $product_id, '_is_calendar_booking_product', true );
+	}
+
+	/**
+	 * Block the global calendar product from being added through the regular add-to-cart flow.
+	 *
+	 * It may only enter the cart through the validated calendar booking handler.
+	 *
+	 * @param bool $passed     Whether validation passed.
+	 * @param int  $product_id Product ID.
+	 * @return bool
+	 */
+	public function mwb_mbfw_block_direct_global_calendar_add_to_cart( $passed, $product_id ) {
+		if ( self::$bypass_cart_validation ) {
+			return $passed;
+		}
+		if ( self::mwb_mbfw_is_global_calendar_product( $product_id ) ) {
+			wc_add_notice( __( 'Please book this service from its booking calendar.', 'mwb-bookings-for-woocommerce' ), 'error' );
+			return false;
+		}
+		return $passed;
+	}
+
+	/**
+	 * Set the price of global calendar bookings in the cart from server-side data.
+	 *
+	 * Items that do not resolve to a valid booking calendar and dates are removed.
+	 *
+	 * @param WC_Cart $cart_object Cart object.
+	 * @return void
+	 */
+	public function mwb_mbfw_enforce_global_calendar_cart_price( $cart_object ) {
+		if ( is_admin() && ! defined( 'DOING_AJAX' ) ) {
+			return;
+		}
+		foreach ( $cart_object->get_cart() as $cart_item_key => $cart ) {
+			if ( ! self::mwb_mbfw_is_global_calendar_product( $cart['product_id'] ) ) {
+				continue;
+			}
+			$resolved = self::mwb_mbfw_get_global_calendar_booking_price(
+				isset( $cart['calendar_id'] ) ? $cart['calendar_id'] : 0,
+				isset( $cart['booking_date'] ) ? $cart['booking_date'] : ''
+			);
+			if ( false === $resolved ) {
+				$cart_object->remove_cart_item( $cart_item_key );
+				continue;
+			}
+			$cart['data']->set_price( $resolved['price'] );
+		}
+	}
+
+	/**
 	 * Showing extra charges on cart listing total(calculate total on cart page).
 	 *
 	 * @param object $cart_object cart object.
@@ -331,9 +445,6 @@ class Mwb_Bookings_For_Woocommerce_Common {
 		$unit      = 0;
 		$cart_data = $cart_object->get_cart();
 		foreach ( $cart_data as $cart ) {
-			 if (!empty($cart['booking_price'])) {
-				$cart['data']->set_price($cart['booking_price']);
-			}
 			if ( 'mwb_booking' === $cart['data']->get_type() && isset( $cart['mwb_mbfw_booking_values'] ) ) {
 				$new_price        = (float) $cart['data']->get_price();
 				$base_price       = 0;
@@ -795,6 +906,31 @@ class Mwb_Bookings_For_Woocommerce_Common {
 	}
 
 	/**
+	 * Convert a booking amount to the price shown to the customer.
+	 *
+	 * Applies the product's tax status and tax class together with the WooCommerce
+	 * "Prices entered with tax" and "Display prices in the shop" settings, so the
+	 * booking form shows the same amounts as the cart.
+	 *
+	 * @param int   $product_id Product ID.
+	 * @param float $amount     Amount as entered in the booking settings.
+	 * @return float
+	 */
+	public function mbfw_get_price_to_display( $product_id, $amount ) {
+		$product = wc_get_product( $product_id );
+		if ( ! $product || ! wc_tax_enabled() ) {
+			return (float) $amount;
+		}
+		return (float) wc_get_price_to_display(
+			$product,
+			array(
+				'price' => (float) $amount,
+				'qty'   => 1,
+			)
+		);
+	}
+
+	/**
 	 * Booking total listing on single product page.
 	 *
 	 * @param array $charges array containing all the charges.
@@ -851,11 +987,11 @@ class Mwb_Bookings_For_Woocommerce_Common {
 							if ( 'day' === wps_booking_get_meta_data( $product_id, 'mwb_mbfw_booking_unit', true ) ) {
 
 								// for general unit cost.
-								echo wp_kses_post( wc_price( $general_price ) );
+								echo wp_kses_post( wc_price( $this->mbfw_get_price_to_display( $product_id, $general_price ) ) );
 								esc_html_e( '/day', 'mwb-bookings-for-woocommerce' );
 
 							} elseif ( 'hour' === wps_booking_get_meta_data( $product_id, 'mwb_mbfw_booking_unit', true ) ) {
-								echo wp_kses_post( wc_price( $general_price ) );
+								echo wp_kses_post( wc_price( $this->mbfw_get_price_to_display( $product_id, $general_price ) ) );
 								esc_html_e( '/hour', 'mwb-bookings-for-woocommerce' );
 							}
 							?>
@@ -867,7 +1003,7 @@ class Mwb_Bookings_For_Woocommerce_Common {
 							<strong>( 
 								<?php
 								$base_cost = wps_booking_get_meta_data( $product_id, 'mwb_mbfw_booking_base_cost', true );
-								echo wp_kses_post( wc_price( $base_cost ) );
+								echo wp_kses_post( wc_price( $this->mbfw_get_price_to_display( $product_id, $base_cost ) ) );
 								?>
 							)</strong>
 							<?php
@@ -879,7 +1015,7 @@ class Mwb_Bookings_For_Woocommerce_Common {
 							}
 						}
 						if ( 'Service Cost' == $title && ! empty( $types['items'] ) ) {
-							$this->mwb_mbfw_show_service_cost_details_inline( $types['items'] );
+							$this->mwb_mbfw_show_service_cost_details_inline( $types['items'], $product_id );
 						}
 							
 						?>
@@ -888,10 +1024,10 @@ class Mwb_Bookings_For_Woocommerce_Common {
 
 						<?php 
 						if ( 'General Cost' == $title ) {
-							echo wp_kses_post( wc_price( $price ) ) . ' x ' . wp_kses_post( $quantity ); // phpcs:ignore WordPress
+							echo wp_kses_post( wc_price( $this->mbfw_get_price_to_display( $product_id, $price ) ) ) . ' x ' . wp_kses_post( $quantity ); // phpcs:ignore WordPress
 
 						} else {
-							echo wp_kses_post( wc_price( $price ) );
+							echo wp_kses_post( wc_price( $this->mbfw_get_price_to_display( $product_id, $price ) ) );
 						}
 
 						?>
@@ -905,7 +1041,12 @@ class Mwb_Bookings_For_Woocommerce_Common {
 					<?php esc_html_e( 'Total', 'mwb-bookings-for-woocommerce' ); ?>
 				</div>
 				<div class="mbfw-total-listing-single-page">
-					<?php echo wp_kses_post( wc_price( $total ) ); ?>
+					<?php
+					// Convert the summed total once so it matches the tax the cart applies to the line.
+					$display_total = $this->mbfw_get_price_to_display( $product_id, $total );
+					$product       = wc_get_product( $product_id );
+					echo wp_kses_post( wc_price( $display_total ) . ( $product ? $product->get_price_suffix( $total ) : '' ) );
+					?>
 				</div>
 			</div>
 			<?php
@@ -952,6 +1093,48 @@ class Mwb_Bookings_For_Woocommerce_Common {
 	}
 
 	/**
+	 * Quantity of a service to charge, clamped to the service's configured range.
+	 *
+	 * The posted quantity comes from the booking form and cannot be trusted: a negative or oversized value would change the price.
+	 *
+	 * @param int   $term_id          Service term ID.
+	 * @param array $service_quantity Posted quantities keyed by term ID.
+	 * @param bool  $is_optional      Whether the service is optional.
+	 * @return int
+	 */
+	private function mbfw_service_count( $term_id, $service_quantity, $is_optional ) {
+		if ( ! get_term_meta( $term_id, 'mwb_mbfw_is_service_has_quantity', true ) ) {
+			return 1;
+		}
+		$count = is_array( $service_quantity ) && array_key_exists( $term_id, $service_quantity ) ? (int) $service_quantity[ $term_id ] : 1;
+		$min   = max( $is_optional ? 0 : 1, (int) get_term_meta( $term_id, 'mwb_mbfw_service_minimum_quantity', true ) );
+		$max   = (int) get_term_meta( $term_id, 'mwb_mbfw_service_maximum_quantity', true );
+		$count = max( $min, $count );
+		return $max > 0 ? min( $max, $count ) : $count;
+	}
+
+	/**
+	 * Optional services of a product among the posted checked ones.
+	 *
+	 * @param int   $product_id       Product ID.
+	 * @param array $services_checked Posted service term IDs.
+	 * @return array
+	 */
+	private function mbfw_valid_optional_services( $product_id, $services_checked ) {
+		$terms = get_the_terms( $product_id, 'mwb_booking_service' );
+		if ( ! is_array( $services_checked ) || ! is_array( $terms ) ) {
+			return array();
+		}
+		$valid = array();
+		foreach ( $terms as $term ) {
+			if ( 'yes' === get_term_meta( $term->term_id, 'mwb_mbfw_is_service_optional', true ) && in_array( (string) $term->term_id, array_map( 'strval', $services_checked ), true ) ) {
+				$valid[] = $term->term_id;
+			}
+		}
+		return $valid;
+	}
+
+	/**
 	 * Extra service charges calculation.
 	 *
 	 * @param int   $product_id current product id.
@@ -964,9 +1147,10 @@ class Mwb_Bookings_For_Woocommerce_Common {
 	public function mbfw_extra_service_charge( $product_id, $services_checked, $service_quantity, $people_number, $unit ) {
 		$services_cost = 0;
 
+		$services_checked = $this->mbfw_valid_optional_services( $product_id, $services_checked );
 		if ( is_array( $services_checked ) ) {
 			foreach ( $services_checked as $term_id ) {
-				$service_count = array_key_exists( $term_id, $service_quantity ) ? $service_quantity[ $term_id ] : 1;
+				$service_count = $this->mbfw_service_count( $term_id, $service_quantity, true );
 				$service_price = get_term_meta( $term_id, 'mwb_mbfw_service_cost', true );
 				$service_price = ( ! empty( $service_price ) && $service_price > 0 ) ? (float) $service_price : 0;
 				if ( 'yes' == get_term_meta( $term_id, 'mwb_mbfw_is_service_cost_multiply_duration', true ) ) {
@@ -986,7 +1170,7 @@ class Mwb_Bookings_For_Woocommerce_Common {
 		if ( is_array( $terms ) ) {
 			foreach ( $terms as $term ) {
 				if ( 'yes' !== get_term_meta( $term->term_id, 'mwb_mbfw_is_service_optional', true ) ) {
-					$service_count = array_key_exists( $term->term_id, $service_quantity ) ? $service_quantity[ $term->term_id ] : 1;
+					$service_count = $this->mbfw_service_count( $term->term_id, $service_quantity, false );
 					$service_price = (float) get_term_meta( $term->term_id, 'mwb_mbfw_service_cost', true );
 					$service_price = ! empty( $service_price ) ? (float) $service_price : 0;
 					if ( 'yes' == get_term_meta( $term->term_id, 'mwb_mbfw_is_service_cost_multiply_duration', true ) ) {
@@ -1021,13 +1205,14 @@ class Mwb_Bookings_For_Woocommerce_Common {
 	public function mbfw_extra_service_charge_items( $product_id, $services_checked, $service_quantity, $people_number, $unit ) {
 		$items = array();
 
+		$services_checked = $this->mbfw_valid_optional_services( $product_id, $services_checked );
 		if ( is_array( $services_checked ) ) {
 			foreach ( $services_checked as $term_id ) {
 				$term = get_term( $term_id, 'mwb_booking_service' );
 				if ( ! $term || is_wp_error( $term ) ) {
 					continue;
 				}
-				$service_count = array_key_exists( $term_id, $service_quantity ) ? $service_quantity[ $term_id ] : 1;
+				$service_count = $this->mbfw_service_count( $term_id, $service_quantity, true );
 				$service_price = get_term_meta( $term_id, 'mwb_mbfw_service_cost', true );
 				$service_price = ( ! empty( $service_price ) && $service_price > 0 ) ? (float) $service_price : 0;
 				if ( 'yes' == get_term_meta( $term_id, 'mwb_mbfw_is_service_cost_multiply_duration', true ) ) {
@@ -1049,7 +1234,7 @@ class Mwb_Bookings_For_Woocommerce_Common {
 		if ( is_array( $terms ) ) {
 			foreach ( $terms as $term ) {
 				if ( 'yes' !== get_term_meta( $term->term_id, 'mwb_mbfw_is_service_optional', true ) ) {
-					$service_count = array_key_exists( $term->term_id, $service_quantity ) ? $service_quantity[ $term->term_id ] : 1;
+					$service_count = $this->mbfw_service_count( $term->term_id, $service_quantity, false );
 					$service_price = (float) get_term_meta( $term->term_id, 'mwb_mbfw_service_cost', true );
 					$service_price = ! empty( $service_price ) ? (float) $service_price : 0;
 					if ( 'yes' == get_term_meta( $term->term_id, 'mwb_mbfw_is_service_cost_multiply_duration', true ) ) {
@@ -1072,10 +1257,11 @@ class Mwb_Bookings_For_Woocommerce_Common {
 	/**
 	 * Display individual service cost breakdown on the booking form.
 	 *
-	 * @param array $items Array of ['name' => string, 'cost' => float].
+	 * @param array $items      Array of ['name' => string, 'cost' => float].
+	 * @param int   $product_id Product ID, used to show the cost with or without tax.
 	 * @return void
 	 */
-	public function mwb_mbfw_show_service_cost_details_inline( $items ) {
+	public function mwb_mbfw_show_service_cost_details_inline( $items, $product_id = 0 ) {
 		?>
 		<div class="mbfw-additionl-detail-listing-section__wrapper mbfw-additionl-detail-listing-section__wrapper_costs">
 			<?php foreach ( $items as $item ) { ?>
@@ -1084,7 +1270,7 @@ class Mwb_Bookings_For_Woocommerce_Common {
 						<?php echo esc_html( $item['name'] ); ?>
 					</div>
 					<div class="mbfw-additionl-detail-listing-section-cost mbfw-additionl-detail-listing-section">
-						<?php echo wp_kses_post( wc_price( $item['cost'] ) ); ?>
+						<?php echo wp_kses_post( wc_price( $product_id ? $this->mbfw_get_price_to_display( $product_id, $item['cost'] ) : $item['cost'] ) ); ?>
 					</div>
 				</div>
 			<?php } ?>
@@ -1130,6 +1316,13 @@ class Mwb_Bookings_For_Woocommerce_Common {
 			return;
 		}
 		$order = wc_get_order( $order_id );
+
+		// The thank-you page can be reloaded; act only on the first view so an order the admin has already confirmed is not put back on hold.
+		if ( ! $order || 'yes' === $order->get_meta( '_mbfw_thankyou_processed', true ) ) {
+			return;
+		}
+		$order->update_meta_data( '_mbfw_thankyou_processed', 'yes' );
+		$order->save();
 
 		if ( 'on-hold' === $order->get_status() ) {
 			return;
@@ -1219,8 +1412,12 @@ class Mwb_Bookings_For_Woocommerce_Common {
 		if ( (int) $order->get_customer_id() !== get_current_user_id() && ! current_user_can( 'edit_shop_order', $order_id ) ) { 
 			wp_die();
 		}
+		if ( 'yes' !== wps_booking_get_meta_data( $product_id, 'mwb_mbfw_cancellation_allowed', true ) ) {
+			wp_die();
+		}
+		// Empty string when no statuses were saved for the product; then no status allows cancelling.
 		$order_statuses = wps_booking_get_meta_data( $product_id, 'mwb_bfwp_order_statuses_to_cancel', true );
-		$order_statuses = preg_replace( '/wc-/', '', $order_statuses );
+		$order_statuses = is_array( $order_statuses ) ? preg_replace( '/^wc-/', '', $order_statuses ) : array();
 
 		if ( ! in_array( $order->get_status(), $order_statuses, true ) ) {
 			wp_die();
@@ -1235,28 +1432,67 @@ class Mwb_Bookings_For_Woocommerce_Common {
 					continue;
 				}
 
-				$refund_amount = $item->get_total() + $item->get_total_tax();
+				if ( $order->is_paid() ) {
+					// The customer has paid: give the money back with a real refund of this line, which also frees its seats.
+					$refund_qty    = $item->get_quantity() + $order->get_qty_refunded_for_item( $item_id );
+					$refund_total  = $item->get_total() - $order->get_total_refunded_for_item( $item_id );
+					$refund_taxes  = array();
+					$item_taxes    = $item->get_taxes();
+					foreach ( isset( $item_taxes['total'] ) ? $item_taxes['total'] : array() as $tax_id => $tax_total ) {
+						$refund_taxes[ $tax_id ] = (float) $tax_total - $order->get_tax_refunded_for_item( $item_id, $tax_id );
+					}
+					$refund_amount = wc_format_decimal( $refund_total + array_sum( $refund_taxes ), wc_get_price_decimals() );
+					if ( $refund_amount > 0 ) {
+						$payment_gateway = wc_get_payment_gateway_by_order( $order );
+						$refund          = wc_create_refund(
+							array(
+								'order_id'       => $order_id,
+								'amount'         => $refund_amount,
+								'reason'         => $reason,
+								'line_items'     => array(
+									$item_id => array(
+										'qty'          => max( 0, $refund_qty ),
+										'refund_total' => $refund_total,
+										'refund_tax'   => $refund_taxes,
+									),
+								),
+								'refund_payment' => $payment_gateway && $payment_gateway->supports( 'refunds' ),
+								'restock_items'  => false,
+							)
+						);
+						if ( is_wp_error( $refund ) ) {
+							$order->add_order_note( sprintf( 'Booking cancellation by the customer failed: %s', $refund->get_error_message() ) );
+							wp_send_json_error( array( 'message' => $refund->get_error_message() ) );
+						}
+						if ( ! $payment_gateway || ! $payment_gateway->supports( 'refunds' ) ) {
+							/* translators: %s: refund amount. */
+							$order->add_order_note( sprintf( __( 'Booking cancelled by the customer. Refund of %s recorded; the payment method cannot refund automatically, so return the money manually.', 'mwb-bookings-for-woocommerce' ), wc_price( $refund_amount, array( 'currency' => $order->get_currency() ) ) ) );
+						}
+					}
+					$item = $order->get_item( $item_id );
+					$item->add_meta_data( '_item_cancelled', 'yes', true );
+					$item->add_meta_data( '_cancel_reason', $reason, true );
+					$item->save();
+					continue;
+				}
 
-				// Add cancellation meta.
+				// Not paid yet: nothing to refund, take the line out of what is owed.
 				$item->add_meta_data( '_item_cancelled', 'yes', true );
 				$item->add_meta_data( '_cancel_reason', $reason, true );
-				// Set totals to 0.
 				$item->set_subtotal( 0 );
 				$item->set_total( 0 );
-
-				// Reset taxes.
 				$item->set_subtotal_tax( 0 );
 				$item->set_total_tax( 0 );
 				$item->set_taxes( array() );
-					
-					$item->save();
+				$item->save();
+				$order->calculate_totals( false );
+				$order->save();
 			}
-			// 🔹 Now recalculate order totals.
-			$order->calculate_totals(false);
-			$order->save();
 		}
-		if ( $order->get_total() <= 0 ) {
-			$order->update_status( 'wc-cancelled' );
+		$order = wc_get_order( $order_id );
+		// A fully refunded paid order is moved to Refunded by WooCommerce; an unpaid order with nothing left owed is cancelled.
+		if ( ! $order->is_paid() && $order->get_total() <= 0 ) {
+			$order->update_status( 'cancelled' );
 		}
 		wp_die();
 	}
@@ -1471,11 +1707,7 @@ class Mwb_Bookings_For_Woocommerce_Common {
 		check_ajax_referer( 'mbfw_common_nonce', 'nonce' );
 		$product_id    = array_key_exists( 'product_id', $_POST ) ? sanitize_text_field( wp_unslash( $_POST['product_id'] ) ) : '';
 		$slot_selected = array_key_exists( 'slot_selected', $_POST ) ? sanitize_text_field( wp_unslash( $_POST['slot_selected'] ) ) : '';
-		$slot_left     = array();
-		$raw_slot_left = isset( $_POST['slot_left'] ) ? wp_unslash( $_POST['slot_left'] ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-		if ( is_array( $raw_slot_left ) ) {
-			$slot_left = $this->sanitize_text_associative_array( $raw_slot_left );
-		}
+		$slot_left     = isset( $_POST['slot_left'] ) && is_array( $_POST['slot_left'] ) ? array_map( 'sanitize_text_field', wp_unslash( $_POST['slot_left'] ) ) : array();
 		$cart          = WC()->cart->get_cart();
 		$max           = '';
 		$max           = ! empty( get_post_meta( $product_id, 'mwb_mbfw_booking_max_limit_for_hour', true ) ) ? get_post_meta( $product_id, 'mwb_mbfw_booking_max_limit_for_hour', true ) : '';
@@ -1627,7 +1859,7 @@ class Mwb_Bookings_For_Woocommerce_Common {
 		}
 	}
 
-	//EXPORT code.
+	// EXPORT code.
 	/**
 	 * Export booking data as iCal.
 	 *
@@ -1637,7 +1869,6 @@ class Mwb_Bookings_For_Woocommerce_Common {
 
 
 		if ('1' ==(get_query_var('export_airbnb_ical')) && !empty(get_query_var('calendar_id'))) {
-			// 
 		$post_id = get_query_var('calendar_id');
 			if (!get_post($post_id)) {
 				status_header(404);
@@ -1757,7 +1988,7 @@ class Mwb_Bookings_For_Woocommerce_Common {
 									</span>
 								</div>
 								<div class="mbfw-additionl-detail-listing-section-cost mbfw-additionl-detail-listing-section">
-									<?php echo wp_kses_post( wc_price( get_term_meta( $custom_term->term_id, 'mwb_mbfw_booking_cost', true ) ) ); ?>
+									<?php echo wp_kses_post( wc_price( $this->mbfw_get_price_to_display( $product_id, (float) get_term_meta( $custom_term->term_id, 'mwb_mbfw_booking_cost', true ) ) ) ); ?>
 								</div>
 								
 							</div>
@@ -1838,21 +2069,44 @@ class Mwb_Bookings_For_Woocommerce_Common {
 	}
 
 	/**
-	 * Automatically mark an order as "completed" after payment when all items
-	 * are booking products (no physical fulfilment required).
+	 * Automatically move a booking-only order from "processing" to "completed".
 	 *
-	 * Hooked to: woocommerce_payment_complete_order_status
+	 * Runs at a late priority on woocommerce_order_status_changed so the normal
+	 * processing flow (New Order / Processing Order emails, invoice attachments,
+	 * third-party processing hooks) finishes first, then the order is completed
+	 * and the Completed Order email fires as a separate transition.
 	 *
-	 * @param string   $status   The default post-payment order status.
+	 * Only runs when "Enable auto status change to completion after the payment is
+	 * processed" (mwb_mbfw_auto_complete_processing_order) is switched on in the
+	 * General settings tab. It is off by default.
+	 *
+	 * Hooked to: woocommerce_order_status_changed
+	 *
 	 * @param int      $order_id The order ID.
+	 * @param string   $from     Previous status.
+	 * @param string   $to       New status.
 	 * @param WC_Order $order    The order object.
-	 * @return string The (possibly modified) order status.
+	 * @return void
 	 */
-	public function mwb_mbfw_payment_complete_order_status( $status, $order_id, $order ) {
-		if ( $this->mwb_mbfw_order_is_all_bookings( $order ) ) {
-			return 'completed';
+	public function mwb_mbfw_autocomplete_processing_booking_order( $order_id, $from, $to, $order ) {
+		
+		if ( 'yes' !== get_option( 'mwb_mbfw_auto_complete_processing_order' ) ) {
+			return;
 		}
-		return $status;
+		
+		if ( 'processing' !== $to || ! $order instanceof WC_Order ) {
+			return;
+		}
+		if ( ! $this->mwb_mbfw_order_is_all_bookings( $order ) ) {
+			return;
+		}
+		// Orders that need admin confirmation must not be completed automatically.
+		foreach ( $order->get_items() as $item ) {
+			if ( 'yes' === wps_booking_get_meta_data( $item->get_product_id(), 'mwb_mbfw_admin_confirmation', true ) ) {
+				return;
+			}
+		}
+		$order->update_status( 'completed', __( 'Booking order completed automatically after processing.', 'mwb-bookings-for-woocommerce' ) );
 	}
 
 }
