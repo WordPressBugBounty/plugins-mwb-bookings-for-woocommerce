@@ -15,7 +15,7 @@
  * Plugin Name:       WPS Bookings for WooCommerce
  * Plugin URI:        https://wordpress.org/plugins/mwb-bookings-for-woocommerce/
  * Description:        <code><strong>WPS Bookings for WooCommerce</strong></code> enable store owners to create an online booking system that allows them to turn their products into Booking Solutions.<a href="https://wpswings.com/woocommerce-plugins/?utm_source=wpswings-bookings&utm_medium=bookings-org-backend&utm_campaign=official" target="_blank"> Elevate your e-commerce store by exploring more on <strong> WP Swings </strong></a>.
- * Version:           3.13.1
+ * Version:           3.13.2
  * Author:            WP Swings
  * Author URI:        https://wpswings.com/?utm_source=wpswings-bookings-official&utm_medium=bookings-org-page&utm_campaign=official
  * Text Domain:       mwb-bookings-for-woocommerce
@@ -27,7 +27,7 @@
  * WC requires at least: 6.5
  * WC tested up to:      11.2.2
  * Requires PHP:         7.4
- * Stable tag:           3.13.1
+ * Stable tag:           3.13.2
  *
  * License:           GNU General Public License v3.0
  * License URI:       http://www.gnu.org/licenses/gpl-3.0.html
@@ -47,7 +47,7 @@ if ( in_array( 'woocommerce/woocommerce.php', get_option( 'active_plugins', arra
 	 * @since 2.0.0
 	 */
 	function define_mwb_bookings_for_woocommerce_constants() {
-		mwb_bookings_for_woocommerce_constants( 'MWB_BOOKINGS_FOR_WOOCOMMERCE_VERSION', '3.13.1' );
+		mwb_bookings_for_woocommerce_constants( 'MWB_BOOKINGS_FOR_WOOCOMMERCE_VERSION', '3.13.2' );
 		mwb_bookings_for_woocommerce_constants( 'MWB_BOOKINGS_FOR_WOOCOMMERCE_DIR_PATH', plugin_dir_path( __FILE__ ) );
 		mwb_bookings_for_woocommerce_constants( 'MWB_BOOKINGS_FOR_WOOCOMMERCE_DIR_URL', plugin_dir_url( __FILE__ ) );
 		mwb_bookings_for_woocommerce_constants( 'MWB_BOOKINGS_FOR_WOOCOMMERCE_SERVER_URL', 'https://wpswings.com' );
@@ -248,6 +248,28 @@ if ( in_array( 'woocommerce/woocommerce.php', get_option( 'active_plugins', arra
 			// Traditional CPT-based orders are in use.
 			update_post_meta( $id, $key, $value );
 		}
+	}
+
+	/**
+	 * Return the booking cart values with the dates in a fixed (Y-m-d) format.
+	 *
+	 * The cart stores the booking dates for display in the site's date format of the
+	 * current language, which strtotime() cannot always read (e.g. "2 de December de 2026"
+	 * with WPML). The cart also stores each date in Y-m-d under a "_ymd" key; this swaps
+	 * those in so the price code always parses a readable date. Older cart items have no
+	 * "_ymd" keys and are returned unchanged.
+	 *
+	 * @param array $booking_values Cart item 'mwb_mbfw_booking_values'.
+	 * @return array
+	 */
+	function wps_mbfw_get_booking_values_for_price( $booking_values ) {
+		$date_keys = array( 'date_time_from', 'date_time_to', 'single_cal_booking_dates', 'single_cal_date_time_from', 'single_cal_date_time_to' );
+		foreach ( $date_keys as $date_key ) {
+			if ( ! empty( $booking_values[ $date_key . '_ymd' ] ) ) {
+				$booking_values[ $date_key ] = $booking_values[ $date_key . '_ymd' ];
+			}
+		}
+		return $booking_values;
 	}
 
 
